@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Театр памяти — Притча о хрустальном сердце</title>
+  <meta name="description" content="Интерактивная графическая новелла «Театр памяти» — метафорическая притча о хрустальном сердце, терновнике сожалений и праве быть настоящим." />
+
+  <!-- Open Graph / Social Preview -->
+  <meta property="og:type" content="website" />
+  <meta property="og:title" content="Театр памяти — Графическая новелла" />
+  <meta property="og:description" content="Притча о хрустальном сердце. Сердце не стало целым. Оно стало настоящим." />
+  <meta property="og:image" content="assets/og-cover.jpg" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="theme-color" content="#0B0A0A" />
+
+  <link rel="icon" type="image/svg+xml" href="assets/favicon.svg" />
+
+  <!-- Editorial Serif Fonts (with graceful offline serif fallback) -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,400;0,500;0,600;1,400;1,500&family=Lora:ital,wght@0,400;0,500;1,400&display=swap" rel="stylesheet" />
+
+  <link rel="stylesheet" href="css/tokens.css" />
+  <link rel="stylesheet" href="css/animations.css" />
+  <link rel="stylesheet" href="css/layout.css" />
+</head>
+<body>
+  <!-- Atmospheric Canvas & Vignette -->
+  <canvas id="atmosphere-canvas" aria-hidden="true"></canvas>
+  <div class="vignette-layer" aria-hidden="true"></div>
+
+  <!-- Top Navigation Bar -->
+  <header class="topbar">
+    <button type="button" class="brand-btn" id="brand-btn" aria-label="Вернуться на обложку">
+      <span class="brand-dot" aria-hidden="true"></span>
+      <span class="brand-text">Театр памяти</span>
+    </button>
+
+    <span class="topbar-chapter-mobile" id="topbar-chapter-mobile">ТЕАТР ПАМЯТИ</span>
+
+    <div class="topbar-actions">
+      <button type="button" class="icon-pill" id="btn-sound" aria-label="Включить или выключить звук">
+        <span class="sound-status-dot" aria-hidden="true"></span>
+        <span class="sound-label">Звук</span>
+      </button>
+
+      <button type="button" class="icon-pill" id="btn-mixer" aria-label="Открыть микшер звука" title="Микшер каналов">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <line x1="4" y1="6" x2="20" y2="6" />
+          <circle cx="9" cy="6" r="2" fill="currentColor" />
+          <line x1="4" y1="12" x2="20" y2="12" />
+          <circle cx="15" cy="12" r="2" fill="currentColor" />
+          <line x1="4" y1="18" x2="20" y2="18" />
+          <circle cx="11" cy="18" r="2" fill="currentColor" />
+        </svg>
+      </button>
+
+      <button type="button" class="icon-pill btn-fullscreen" id="btn-fullscreen" aria-label="Полноэкранный режим" title="Во весь экран">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <polyline points="15 3 21 3 21 9" />
+          <polyline points="9 21 3 21 3 15" />
+          <line x1="21" y1="3" x2="14" y2="10" />
+          <line x1="3" y1="21" x2="10" y2="14" />
+        </svg>
+      </button>
+    </div>
+  </header>
+
+  <!-- 4-Channel Audio Mixer Popover -->
+  <aside class="mixer-panel" id="mixer-panel" aria-label="Микшер звука">
+    <div class="mixer-header">
+      <span class="mixer-title">Аудио-пульт</span>
+    </div>
+
+    <div class="mixer-row">
+      <div class="mixer-row-head"><label for="vol-voice">Озвучка</label><span id="val-voice">95%</span></div>
+      <input type="range" id="vol-voice" min="0" max="100" value="95" />
+    </div>
+
+    <div class="mixer-row">
+      <div class="mixer-row-head"><label for="vol-music">Музыка</label><span id="val-music">55%</span></div>
+      <input type="range" id="vol-music" min="0" max="100" value="55" />
+    </div>
+
+    <div class="mixer-row">
+      <div class="mixer-row-head"><label for="vol-ambience">Атмосфера / Ветер</label><span id="val-ambience">60%</span></div>
+      <input type="range" id="vol-ambience" min="0" max="100" value="60" />
+    </div>
+
+    <div class="mixer-row">
+      <div class="mixer-row-head"><label for="vol-sfx">Капли и эффекты</label><span id="val-sfx">72%</span></div>
+      <input type="range" id="vol-sfx" min="0" max="100" value="72" />
+    </div>
+
+    <div class="mixer-toggle-row">
+      <label for="toggle-autovoice">Автозапуск озвучки</label>
+      <input type="checkbox" id="toggle-autovoice" checked />
+    </div>
+
+    <p class="mixer-note">
+      Во время реплик диктора музыка и фон автоматически приглушаются (auto-ducking).
+    </p>
+  </aside>
+
+  <!-- Main Story Stage -->
+  <main class="stage" id="stage"></main>
+
+  <!-- Desktop Navigation Rail & Arrows -->
+  <nav class="chapter-rail" id="chapter-rail" aria-label="Навигация по главам"></nav>
+
+  <div class="nav-hint" aria-hidden="true">← → главы &nbsp;·&nbsp; пробел — озвучка</div>
+
+  <div class="desktop-nav-controls" aria-label="Переключение глав">
+    <button type="button" class="nav-arrow" id="btn-prev" aria-label="Предыдущая глава">←</button>
+    <button type="button" class="nav-arrow" id="btn-next" aria-label="Следующая глава">→</button>
+  </div>
+
+  <!-- Fullscreen Lightbox Modal -->
+  <div class="lightbox" id="lightbox" role="dialog" aria-modal="true" aria-hidden="true">
+    <button type="button" class="lightbox-close" id="lightbox-close" aria-label="Закрыть просмотр">×</button>
+    <button type="button" class="lightbox-nav lightbox-prev" id="lightbox-prev" aria-label="Предыдущее изображение">←</button>
+    <div class="lightbox-stage">
+      <img id="lightbox-img" src="" alt="" />
+    </div>
+    <p class="lightbox-caption" id="lightbox-caption"></p>
+    <button type="button" class="lightbox-nav lightbox-next" id="lightbox-next" aria-label="Следующее изображение">→</button>
+  </div>
+
+  <!-- Scripts (classic defer for seamless GitHub Pages & local file:// support) -->
+  <script src="js/story-data.js" defer></script>
+  <script src="js/audio-orchestrator.js" defer></script>
+  <script src="js/atmosphere.js" defer></script>
+  <script src="js/gallery.js" defer></script>
+  <script src="js/main.js" defer></script>
+</body>
+</html>
