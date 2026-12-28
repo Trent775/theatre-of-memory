@@ -7,11 +7,14 @@
   <meta name="description" content="Интерактивная графическая новелла «Театр памяти» — метафорическая притча о хрустальном сердце, терновнике сожалений и праве быть настоящим." />
 
   <!-- Open Graph / Social Preview -->
+  <link rel="canonical" href="https://trent775.github.io/theatre-of-memory/" />
   <meta property="og:type" content="website" />
+  <meta property="og:url" content="https://trent775.github.io/theatre-of-memory/" />
   <meta property="og:title" content="Театр памяти — Графическая новелла" />
   <meta property="og:description" content="Притча о хрустальном сердце. Сердце не стало целым. Оно стало настоящим." />
-  <meta property="og:image" content="assets/og-cover.jpg" />
+  <meta property="og:image" content="https://trent775.github.io/theatre-of-memory/assets/og-cover.jpg" />
   <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:image" content="https://trent775.github.io/theatre-of-memory/assets/og-cover.jpg" />
   <meta name="theme-color" content="#0B0A0A" />
 
   <link rel="icon" type="image/svg+xml" href="assets/favicon.svg" />
@@ -133,5 +136,24 @@
   <script src="js/atmosphere.js" defer></script>
   <script src="js/gallery.js" defer></script>
   <script src="js/main.js" defer></script>
+
+  <!-- Closing Cover / Colophon -->
+  <div class="colophon-overlay" id="colophon-overlay" aria-hidden="true" role="dialog" aria-label="Завершающая обложка">
+    <div class="colophon-backdrop">
+      <img src="assets/images/00-cover.webp" alt="" />
+    </div>
+    <div class="colophon-card">
+      <p class="cover-kicker">Занавес</p>
+      <h2 class="cover-title">Театр памяти</h2>
+      <div class="cover-divider"></div>
+      <p class="colophon-quote">«Сердце не стало целым. Оно стало настоящим.<br>Кровь остановилась. А сердце — нет.»</p>
+      <p class="colophon-meta">Графическая новелла · 8 глав · I–VIII</p>
+      <div class="cover-actions">
+        <button type="button" class="btn-primary" id="colophon-restart">Сначала</button>
+        <button type="button" class="btn-ghost" id="colophon-close">Вернуться к эпилогу</button>
+      </div>
+    </div>
+  </div>
+
 </body>
 </html>

@@ -32,10 +32,44 @@ class AtmosphereEngine {
     this.mistPuffs = [];
     this.reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
+    this.rafId = null;
+    this.isPaused = false;
+
     this._resize();
     this._seedParticles();
     this._bindEvents();
-    this._loop();
+    this._start();
+  }
+
+  _start() {
+    if (this.rafId !== null || this.isPaused) return;
+    if (this.reducedMotion) {
+      this._renderFrame();
+      return;
+    }
+    const tick = () => {
+      if (this.isPaused) {
+        this.rafId = null;
+        return;
+      }
+      this._renderFrame();
+      this.rafId = requestAnimationFrame(tick);
+    };
+    this.rafId = requestAnimationFrame(tick);
+  }
+
+  pause() {
+    this.isPaused = true;
+    if (this.rafId !== null) {
+      cancelAnimationFrame(this.rafId);
+      this.rafId = null;
+    }
+  }
+
+  resume() {
+    if (!this.isPaused) return;
+    this.isPaused = false;
+    this._start();
   }
 
   setPreset(preset) {
@@ -84,16 +118,17 @@ class AtmosphereEngine {
       this.mouseX = e.clientX / Math.max(1, this.width);
       this.mouseY = e.clientY / Math.max(1, this.height);
     }, { passive: true });
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) this.pause();
+      else this.resume();
+    });
   }
 
   _lerp(a, b, t) {
     return a + (b - a) * t;
   }
 
-  _loop() {
-    if (!this.reducedMotion) {
-      requestAnimationFrame(() => this._loop());
-    }
+  _renderFrame() {
     this.time += 0.012;
 
     // Smoothly interpolate chapter atmosphere state

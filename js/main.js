@@ -14,13 +14,60 @@
 
   const audio = new AudioOrchestrator();
   const atmosphere = new AtmosphereEngine(document.getElementById('atmosphere-canvas'));
-  const gallery = new GalleryController();
+  const gallery = new GalleryController(audio);
 
+  const STORAGE_KEY = 'theatre_of_memory_state_v1';
   let currentIndex = 0;
   let isDesktop = window.innerWidth >= 960;
   let wheelLock = false;
   let sceneEls = [];
   let railDots = [];
+  const preloadedAssets = new Set();
+
+  function loadState() {
+    try {
+      const raw = window.localStorage.getItem(STORAGE_KEY);
+      return raw ? JSON.parse(raw) : {};
+    } catch {
+      return {};
+    }
+  }
+
+  function saveState(patch) {
+    try {
+      const prev = loadState();
+      const next = { ...prev, ...patch };
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+    } catch {}
+  }
+
+  function preloadSceneAssets(index) {
+    const scene = SCENES[index];
+    if (!scene) return;
+    const imgUrls = [];
+    if (scene.image) imgUrls.push(scene.image);
+    if (scene.images) scene.images.forEach((im) => im.src && imgUrls.push(im.src));
+    if (scene.murals) scene.murals.forEach((m) => m.src && imgUrls.push(m.src));
+
+    imgUrls.forEach((url) => {
+      if (preloadedAssets.has(url)) return;
+      preloadedAssets.add(url);
+      const img = new Image();
+      img.decoding = 'async';
+      img.src = url;
+    });
+
+    const audioUrls = [];
+    if (scene.voice) audioUrls.push(scene.voice);
+    if (scene.murals) scene.murals.forEach((m) => m.voice && audioUrls.push(m.voice));
+    audioUrls.forEach((url) => {
+      if (preloadedAssets.has(url)) return;
+      preloadedAssets.add(url);
+      const a = new Audio();
+      a.preload = 'metadata';
+      a.src = url;
+    });
+  }
 
   // -------------------------------------------------------
   // 1. Render all scenes from story-data.js
@@ -50,6 +97,9 @@
             <button type="button" class="btn-ghost" id="enter-silent">
               Читать в тишине
             </button>
+          </div>
+          <div class="cover-resume-wrap" id="cover-resume-wrap" hidden>
+            <button type="button" class="cover-resume-btn" id="enter-resume"></button>
           </div>
         </div>
       `;
@@ -116,6 +166,10 @@
 
     const epilogueHtml = scene.isEpilogue ? `
       <div class="epilogue-actions reveal-item reveal-delay-4">
+        <button type="button" class="btn-primary" id="btn-colophon">
+          <span>Занавес</span>
+          <span aria-hidden="true">→</span>
+        </button>
         <button type="button" class="btn-ghost" id="btn-restart">Вернуться к началу</button>
       </div>
     ` : '';
@@ -172,6 +226,10 @@
       const vBtn = el.querySelector('.voice-control');
       if (vBtn) {
         vBtn.addEventListener('click', async () => {
+          if (!audio.enabled) {
+            await audio.enable();
+            updateSoundUI();
+          }
           if (currentIndex !== idx) {
             goToScene(idx, { scrollIntoView: false });
           }
@@ -217,6 +275,10 @@
     if (restartBtn) {
       restartBtn.addEventListener('click', () => goToScene(0));
     }
+    const colophonBtn = document.getElementById('btn-colophon');
+    if (colophonBtn) {
+      colophonBtn.addEventListener('click', () => openColophon());
+    }
   }
 
   // -------------------------------------------------------
@@ -243,6 +305,25 @@
 
     atmosphere.setPreset(scene.atmosphere);
     audio.applyScene(scene, { allowVoice: true });
+
+    if (clamped > 0) {
+      saveState({ lastSceneId: scene.id });
+    }
+
+    if (opts.updateHash !== false) {
+      const targetHash = clamped === 0 ? '' : `#${scene.id}`;
+      if (window.location.hash !== targetHash) {
+        try {
+          if (targetHash) {
+            window.history.replaceState(null, '', targetHash);
+          } else {
+            window.history.replaceState(null, '', window.location.pathname + window.location.search);
+          }
+        } catch {}
+      }
+    }
+
+    preloadSceneAssets(clamped + 1);
 
     if (!isDesktop && opts.scrollIntoView) {
       sceneEls[clamped].scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -292,8 +373,18 @@
     document.querySelectorAll('.voice-control').forEach((btn) => {
       const match = playing && btn.dataset.voiceScene === sceneId;
       btn.classList.toggle('is-playing', match);
+      if (!match) btn.style.setProperty('--voice-progress', '0%');
       const lbl = btn.querySelector('.voice-label');
       if (lbl) lbl.textContent = match ? 'Пауза' : 'Озвучка';
+    });
+  });
+
+  audio.onVoiceProgress((ratio, sceneId) => {
+    const pct = `${(ratio * 100).toFixed(1)}%`;
+    document.querySelectorAll('.voice-control').forEach((btn) => {
+      if (btn.dataset.voiceScene === sceneId) {
+        btn.style.setProperty('--voice-progress', pct);
+      }
     });
   });
 
@@ -315,22 +406,38 @@
     }
   });
 
-  // Mixer sliders
+  // Restore & persist mixer sliders
+  const savedState = loadState();
+  const savedVolumes = savedState.volumes || {};
   ['music', 'ambience', 'sfx', 'voice'].forEach((bus) => {
     const input = document.getElementById(`vol-${bus}`);
     const readout = document.getElementById(`val-${bus}`);
     if (!input) return;
+    if (typeof savedVolumes[bus] === 'number') {
+      const pct = Math.round(Math.max(0, Math.min(1, savedVolumes[bus])) * 100);
+      input.value = String(pct);
+      audio.setBusVolume(bus, pct / 100);
+      if (readout) readout.textContent = `${pct}%`;
+    }
     input.addEventListener('input', () => {
       const val = Number(input.value) / 100;
       audio.setBusVolume(bus, val);
       if (readout) readout.textContent = `${input.value}%`;
+      const cur = loadState().volumes || { ...audio.volumes };
+      cur[bus] = val;
+      saveState({ volumes: cur });
     });
   });
 
   const autoVoiceCheckbox = document.getElementById('toggle-autovoice');
   if (autoVoiceCheckbox) {
+    if (typeof savedState.autoPlayVoice === 'boolean') {
+      autoVoiceCheckbox.checked = savedState.autoPlayVoice;
+      audio.setAutoPlayVoice(savedState.autoPlayVoice);
+    }
     autoVoiceCheckbox.addEventListener('change', () => {
       audio.setAutoPlayVoice(autoVoiceCheckbox.checked);
+      saveState({ autoPlayVoice: autoVoiceCheckbox.checked });
     });
   }
 
@@ -381,9 +488,85 @@
 
   window.addEventListener('resize', syncMode);
 
+  const colophonEl = document.getElementById('colophon-overlay');
+  let colophonLastFocus = null;
+  function openColophon() {
+    if (!colophonEl) return;
+    colophonLastFocus = document.activeElement;
+    colophonEl.classList.add('is-open');
+    colophonEl.setAttribute('aria-hidden', 'false');
+    document.getElementById('colophon-restart')?.focus();
+  }
+  function closeColophon() {
+    if (!colophonEl || !colophonEl.classList.contains('is-open')) return;
+    colophonEl.classList.remove('is-open');
+    colophonEl.setAttribute('aria-hidden', 'true');
+    if (colophonLastFocus && typeof colophonLastFocus.focus === 'function') {
+      colophonLastFocus.focus();
+      colophonLastFocus = null;
+    }
+  }
+  document.getElementById('colophon-close')?.addEventListener('click', closeColophon);
+  document.getElementById('colophon-restart')?.addEventListener('click', () => {
+    closeColophon();
+    goToScene(0);
+  });
+
+  window.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      if (colophonEl?.classList.contains('is-open')) {
+        closeColophon();
+      } else if (mixerPanel.classList.contains('is-open')) {
+        mixerPanel.classList.remove('is-open');
+        btnMixer.classList.remove('is-active');
+      }
+    } else if (e.key === 'Tab' && colophonEl?.classList.contains('is-open')) {
+      const btns = Array.from(colophonEl.querySelectorAll('button'));
+      if (!btns.length) return;
+      const first = btns[0];
+      const last = btns[btns.length - 1];
+      if (e.shiftKey && document.activeElement === first) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault();
+        first.focus();
+      }
+    }
+  });
+
+  document.addEventListener('visibilitychange', () => {
+    audio.setTabHidden(document.hidden);
+  });
+
+  window.addEventListener('hashchange', () => {
+    const id = window.location.hash.replace(/^#/, '');
+    const idx = id ? SCENES.findIndex((s) => s.id === id) : 0;
+    if (idx >= 0 && idx !== currentIndex) {
+      goToScene(idx, { scrollIntoView: true, updateHash: false });
+    }
+  });
+
   // Boot
   renderAll();
   syncMode();
   setupMobileObserver();
-  goToScene(0, { scrollIntoView: false });
+
+  // Offer "Continue from chapter X" on cover if returning reader
+  const resumeWrap = document.getElementById('cover-resume-wrap');
+  const resumeBtn = document.getElementById('enter-resume');
+  if (resumeWrap && resumeBtn && savedState.lastSceneId) {
+    const resumeIdx = SCENES.findIndex((s) => s.id === savedState.lastSceneId);
+    if (resumeIdx > 0) {
+      const targetScene = SCENES[resumeIdx];
+      resumeBtn.textContent = `Продолжить с главы ${targetScene.roman} · ${targetScene.title}`;
+      resumeWrap.hidden = false;
+      resumeBtn.addEventListener('click', () => goToScene(resumeIdx));
+    }
+  }
+
+  // Deep link initial scene from URL hash (#ch01..#ch08)
+  const initialHashId = window.location.hash.replace(/^#/, '');
+  const initialIdx = initialHashId ? SCENES.findIndex((s) => s.id === initialHashId) : 0;
+  goToScene(initialIdx >= 0 ? initialIdx : 0, { scrollIntoView: initialIdx > 0, updateHash: false });
 })();

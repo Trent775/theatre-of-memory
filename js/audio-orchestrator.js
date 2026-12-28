@@ -32,16 +32,29 @@ class AudioOrchestrator {
     this.voiceEl = null;
     this.voicePlaying = false;
     this.voiceListeners = new Set();
+    this.voiceProgressListeners = new Set();
+    this._hiddenSuspendState = null;
 
     // Procedural nodes & timers
     this.procWindNode = null;
     this.dropTimer = null;
     this.dropFallTimer = null;
     this.heartbeatTimer = null;
+    this.voiceAutoTimer = null;
+    this.oneShotTimer = null;
 
     // File availability cache
     this.fileCache = new Map();
     this.sfxBuffers = new Map();
+    this.dropUrls = [
+      'assets/audio/sfx-drop.mp3',
+      'assets/audio/sfx-drop-2.mp3',
+      'assets/audio/sfx-drop-3.mp3',
+      'assets/audio/sfx-drop-4.mp3',
+    ];
+    this.dropBuffers = [];
+    this.lastDropIdx = -1;
+    this.procPad = null;
   }
 
   async init() {
@@ -77,10 +90,18 @@ class AudioOrchestrator {
     this.buses.ambience.gain.value = 0.0001;
     this.buses.ambience.connect(this.buses.master);
 
-    // SFX bus
+    // Rotunda stone reverb (programmatic ConvolverNode)
+    this.buses.reverb = this._createRotundaReverb(2.35, 2.8);
+    this.buses.reverbReturn = this.ctx.createGain();
+    this.buses.reverbReturn.gain.value = 0.28;
+    this.buses.reverb.connect(this.buses.reverbReturn);
+    this.buses.reverbReturn.connect(this.buses.master);
+
+    // SFX bus (dry + wet send to rotunda reverb)
     this.buses.sfx = this.ctx.createGain();
     this.buses.sfx.gain.value = this.volumes.sfx;
     this.buses.sfx.connect(this.buses.master);
+    this.buses.sfx.connect(this.buses.reverb);
 
     // Voice bus
     this.buses.voice = this.ctx.createGain();
@@ -92,11 +113,16 @@ class AudioOrchestrator {
       this._setupMusicTrack('assets/audio/music.mp3'),
       this._setupAmbienceTrack('assets/audio/ambience.mp3'),
       this._preloadSfx('singleBeat', 'assets/audio/sfx-single-beat.mp3'),
-      this._preloadSfx('drop', 'assets/audio/sfx-drop.mp3'),
+      this._preloadDropPool(),
       this._preloadSfx('steps', 'assets/audio/sfx-steps.mp3'),
       this._preloadSfx('ash', 'assets/audio/sfx-ash.mp3'),
       this._preloadSfx('heartbeat', 'assets/audio/sfx-heartbeat.mp3'),
     ]);
+
+    // If no custom music file exists, build subtle reactive rotunda pad
+    if (!this.musicEl) {
+      this._startProceduralPad();
+    }
 
     // If no custom ambience file exists, build procedural rotunda wind
     if (!this.ambienceEl) {
@@ -126,6 +152,7 @@ class AudioOrchestrator {
 
   disable() {
     this.enabled = false;
+    this.stopCue(false);
     this.stopVoice();
     this._clearTimers();
     if (this.ctx && this.buses.master) {
@@ -172,9 +199,58 @@ class AudioOrchestrator {
     this.voiceListeners.add(fn);
   }
 
+  onVoiceProgress(fn) {
+    this.voiceProgressListeners.add(fn);
+  }
+
   _notifyVoiceState() {
     for (const fn of this.voiceListeners) {
       fn(this.voicePlaying, this.currentScene ? this.currentScene.id : null);
+    }
+  }
+
+  _notifyVoiceProgress(ratio) {
+    const clamped = Math.max(0, Math.min(1, Number(ratio) || 0));
+    const sceneId = this.currentScene ? this.currentScene.id : null;
+    for (const fn of this.voiceProgressListeners) {
+      fn(clamped, sceneId);
+    }
+  }
+
+  setTabHidden(hidden) {
+    if (!this.ctx || !this.enabled) return;
+    if (hidden) {
+      const wasVoicePlaying = Boolean(this.voiceEl && !this.voiceEl.paused);
+      const wasCuePlaying = Boolean(this.cueEl && !this.cueEl.paused);
+      this._hiddenSuspendState = { wasVoicePlaying, wasCuePlaying };
+      if (wasVoicePlaying) {
+        try { this.voiceEl.pause(); } catch {}
+      }
+      if (wasCuePlaying) {
+        try { this.cueEl.pause(); } catch {}
+      }
+      if (this.musicEl && !this.musicEl.paused) {
+        try { this.musicEl.pause(); } catch {}
+      }
+      if (this.ambienceEl && !this.ambienceEl.paused) {
+        try { this.ambienceEl.pause(); } catch {}
+      }
+      if (this.ctx.state === 'running') {
+        this.ctx.suspend().catch(() => {});
+      }
+    } else {
+      const st = this._hiddenSuspendState;
+      this._hiddenSuspendState = null;
+      if (this.ctx.state === 'suspended') {
+        this.ctx.resume().catch(() => {});
+      }
+      if (this.musicEl) this.musicEl.play().catch(() => {});
+      if (this.ambienceEl) this.ambienceEl.play().catch(() => {});
+      if (st?.wasCuePlaying && this.cueEl) {
+        this.cueEl.play().catch(() => {});
+      } else if (st?.wasVoicePlaying && this.voiceEl) {
+        this.voiceEl.play().catch(() => {});
+      }
     }
   }
 
@@ -183,8 +259,10 @@ class AudioOrchestrator {
     if (!this.enabled || !this.ctx) return;
 
     this._clearTimers();
+    this.stopCue(false);
     this.stopVoice();
     this._updateBedGains();
+    this._updatePadHarmony(scene);
 
     const cfg = scene.audio || {};
 
@@ -200,7 +278,8 @@ class AudioOrchestrator {
 
     // One-shot cinematic cue
     if (cfg.oneShot) {
-      setTimeout(() => {
+      this.oneShotTimer = setTimeout(() => {
+        this.oneShotTimer = null;
         if (this.enabled && this.currentScene && this.currentScene.id === scene.id) {
           this.triggerSfx(cfg.oneShot);
         }
@@ -209,7 +288,8 @@ class AudioOrchestrator {
 
     // Autoplay narration for this sheet if available
     if (opts.allowVoice && this.autoPlayVoice && scene.voice) {
-      setTimeout(() => {
+      this.voiceAutoTimer = setTimeout(() => {
+        this.voiceAutoTimer = null;
         if (this.enabled && this.currentScene && this.currentScene.id === scene.id) {
           this.playVoice(scene.voice);
         }
@@ -232,7 +312,11 @@ class AudioOrchestrator {
     const fadeTime = this.isDucking ? 0.45 : 0.85;
 
     if (this.isFileProtocol) {
-      if (this.musicEl) this.musicEl.volume = targetMusic;
+      if (this.musicEl) {
+        this.musicEl.volume = targetMusic;
+      } else {
+        this._fadeParam(this.buses.music.gain, targetMusic, fadeTime);
+      }
       if (this.ambienceEl) {
         this.ambienceEl.volume = targetAmb;
       } else {
@@ -252,8 +336,8 @@ class AudioOrchestrator {
 
   async playVoice(url) {
     if (!url) return false;
-    if (!this.enabled) {
-      await this.enable();
+    if (!this.enabled || !this.ctx) {
+      return false;
     }
 
     // On HTTP/HTTPS, check quietly via HEAD first. On file://, attempt direct Audio playback.
@@ -283,9 +367,15 @@ class AudioOrchestrator {
       this._setDucking(true);
       this._notifyVoiceState();
     });
+    audio.addEventListener('timeupdate', () => {
+      if (audio.duration && isFinite(audio.duration) && audio.duration > 0) {
+        this._notifyVoiceProgress(audio.currentTime / audio.duration);
+      }
+    });
     audio.addEventListener('ended', () => {
       this.voicePlaying = false;
       this._setDucking(false);
+      this._notifyVoiceProgress(0);
       this._notifyVoiceState();
     });
     audio.addEventListener('pause', () => {
@@ -319,7 +409,78 @@ class AudioOrchestrator {
     return this.playVoice(this.currentScene.voice);
   }
 
-  stopVoice() {
+
+  async playCue(url) {
+    if (!url || !this.enabled || !this.ctx) return false;
+    // Pause chapter voice if playing so cue doesn't overlap
+    this._pausedVoiceSrc = null;
+    this._pausedVoiceTime = 0;
+    if (this.voiceEl && this.voicePlaying) {
+      this._pausedVoiceSrc = this.voiceEl.src;
+      this._pausedVoiceTime = this.voiceEl.currentTime || 0;
+      try { this.voiceEl.pause(); } catch {}
+    }
+    this.stopCue();
+
+    if (!this.isFileProtocol) {
+      const exists = await this._checkFile(url);
+      if (!exists) return false;
+    }
+
+    const cue = new Audio(url);
+    if (this.isFileProtocol) {
+      cue.volume = this.volumes.voice;
+    } else {
+      cue.crossOrigin = 'anonymous';
+      const src = this.ctx.createMediaElementSource(cue);
+      src.connect(this.buses.voice);
+    }
+
+    this.cueEl = cue;
+    this._setDucking(true);
+    cue.addEventListener('ended', () => {
+      this.cueEl = null;
+      this._setDucking(false);
+    });
+    cue.addEventListener('error', () => {
+      this.cueEl = null;
+      this._setDucking(false);
+    });
+    try {
+      await cue.play();
+      return true;
+    } catch {
+      this.cueEl = null;
+      this._setDucking(false);
+      return false;
+    }
+  }
+
+  stopCue(resumeChapter = false) {
+    if (this.cueEl) {
+      try {
+        this.cueEl.pause();
+        this.cueEl.currentTime = 0;
+      } catch {}
+      this.cueEl = null;
+    }
+    this._setDucking(false);
+    if (resumeChapter && this._pausedVoiceSrc && this.enabled && this.currentScene && this.currentScene.voice) {
+      const resumeTime = this._pausedVoiceTime;
+      this._pausedVoiceSrc = null;
+      this._pausedVoiceTime = 0;
+      this.playVoice(this.currentScene.voice).then((ok) => {
+        if (ok && this.voiceEl && resumeTime > 0) {
+          try { this.voiceEl.currentTime = resumeTime; } catch {}
+        }
+      });
+    } else {
+      this._pausedVoiceSrc = null;
+      this._pausedVoiceTime = 0;
+    }
+  }
+
+    stopVoice() {
     if (this.voiceEl) {
       try {
         this.voiceEl.pause();
@@ -327,6 +488,7 @@ class AudioOrchestrator {
       } catch {}
       this.voiceEl = null;
     }
+    this._notifyVoiceProgress(0);
     if (this.voicePlaying) {
       this.voicePlaying = false;
       this._setDucking(false);
@@ -428,8 +590,153 @@ class AudioOrchestrator {
     }
   }
 
+  _createRotundaReverb(seconds = 2.35, decay = 2.8) {
+    const sr = this.ctx.sampleRate;
+    const len = Math.floor(sr * seconds);
+    const impulse = this.ctx.createBuffer(2, len, sr);
+    for (let ch = 0; ch < 2; ch++) {
+      const data = impulse.getChannelData(ch);
+      let lp = 0;
+      for (let i = 0; i < len; i++) {
+        const env = Math.pow(1 - i / len, decay);
+        const white = Math.random() * 2 - 1;
+        // Dark stone damping (simple lowpass)
+        lp = lp + 0.18 * (white - lp);
+        data[i] = lp * env * 0.85;
+      }
+    }
+    const convolver = this.ctx.createConvolver();
+    convolver.buffer = impulse;
+    return convolver;
+  }
+
+  async _preloadDropPool() {
+    if (this.isFileProtocol) return;
+    const loaded = await Promise.all(
+      this.dropUrls.map(async (url) => {
+        const ok = await this._checkFile(url);
+        if (!ok) return null;
+        try {
+          const res = await fetch(url);
+          const arr = await res.arrayBuffer();
+          return await this.ctx.decodeAudioData(arr);
+        } catch {
+          return null;
+        }
+      })
+    );
+    this.dropBuffers = loaded.filter(Boolean);
+  }
+
+  _pickNextDropIndex(count) {
+    if (count <= 1) return 0;
+    let idx = Math.floor(Math.random() * count);
+    if (idx === this.lastDropIdx) {
+      idx = (idx + 1 + Math.floor(Math.random() * (count - 1))) % count;
+    }
+    this.lastDropIdx = idx;
+    return idx;
+  }
+
+  _playDropSample() {
+    if (this.dropBuffers.length > 0) {
+      const idx = this._pickNextDropIndex(this.dropBuffers.length);
+      const src = this.ctx.createBufferSource();
+      src.buffer = this.dropBuffers[idx];
+      src.playbackRate.value = 0.94 + Math.random() * 0.12;
+
+      const gain = this.ctx.createGain();
+      gain.gain.value = 0.78 + Math.random() * 0.22;
+
+      src.connect(gain);
+      gain.connect(this.buses.sfx);
+      src.start();
+      return true;
+    }
+
+    if (this.isFileProtocol && this.dropUrls.length > 0) {
+      const idx = this._pickNextDropIndex(this.dropUrls.length);
+      const el = new Audio(this.dropUrls[idx]);
+      el.volume = Math.max(0, Math.min(1, this.volumes.sfx * (0.78 + Math.random() * 0.22)));
+      el.playbackRate = 0.94 + Math.random() * 0.12;
+      el.play().catch(() => this._synthDrop());
+      return true;
+    }
+
+    return false;
+  }
+
+  _startProceduralPad() {
+    const freqs = [73.42, 110.0, 174.61]; // D2, A2, F3 (D minor)
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.value = 460;
+    filter.Q.value = 0.7;
+
+    const padGain = this.ctx.createGain();
+    padGain.gain.value = 0.095;
+
+    // Gentle breathing LFO on filter cutoff
+    const lfo = this.ctx.createOscillator();
+    const lfoGain = this.ctx.createGain();
+    lfo.frequency.value = 0.065;
+    lfoGain.gain.value = 110;
+    lfo.connect(lfoGain);
+    lfoGain.connect(filter.frequency);
+    lfo.start();
+
+    const oscs = freqs.map((f, i) => {
+      const osc = this.ctx.createOscillator();
+      osc.type = i === 0 ? 'sine' : 'triangle';
+      osc.frequency.value = f;
+      osc.detune.value = i === 1 ? -4 : (i === 2 ? 5 : 0);
+      const g = this.ctx.createGain();
+      g.gain.value = i === 0 ? 0.55 : (i === 1 ? 0.3 : 0.22);
+      osc.connect(g);
+      g.connect(filter);
+      osc.start();
+      return osc;
+    });
+
+    filter.connect(padGain);
+    padGain.connect(this.buses.music);
+
+    this.procPad = { oscs, filter, padGain };
+  }
+
+  _updatePadHarmony(scene) {
+    if (!this.procPad || !scene || !this.ctx) return;
+    const id = scene.id || 'cover';
+    let targetFreqs = [73.42, 110.0, 174.61]; // D minor (I–II, cover)
+    let targetCutoff = 460;
+
+    if (id === 'ch03' || id === 'ch04' || id === 'ch05a' || id === 'ch05b' || id === 'ch06') {
+      targetFreqs = [69.30, 103.83, 164.81]; // C#m / darker tension
+      targetCutoff = 380;
+    } else if (id === 'ch07' || id === 'ch08') {
+      targetFreqs = [73.42, 110.0, 185.00]; // D major (warm resolution)
+      targetCutoff = 620;
+    }
+
+    const now = this.ctx.currentTime;
+    this.procPad.oscs.forEach((osc, i) => {
+      osc.frequency.cancelScheduledValues(now);
+      osc.frequency.setValueAtTime(osc.frequency.value, now);
+      osc.frequency.exponentialRampToValueAtTime(targetFreqs[i], now + 2.4);
+    });
+    this.procPad.filter.frequency.cancelScheduledValues(now);
+    this.procPad.filter.frequency.setValueAtTime(this.procPad.filter.frequency.value, now);
+    this.procPad.filter.frequency.exponentialRampToValueAtTime(targetCutoff, now + 2.4);
+  }
+
   triggerSfx(key) {
     if (!this.enabled || !this.ctx) return;
+
+    if (key === 'drop') {
+      if (this._playDropSample()) return;
+      this._synthDrop();
+      return;
+    }
 
     if (this.sfxBuffers.has(key)) {
       const src = this.ctx.createBufferSource();
@@ -441,7 +748,6 @@ class AudioOrchestrator {
 
     // Procedural fallbacks
     if (key === 'singleBeat') this._synthSingleBeat();
-    else if (key === 'drop') this._synthDrop();
     else if (key === 'steps') this._synthSoftStep();
     else if (key === 'ash') this._synthAshWhisper();
     else if (key === 'heartbeat') this._synthHeartbeat();
@@ -643,6 +949,14 @@ class AudioOrchestrator {
     if (this.heartbeatTimer) {
       clearTimeout(this.heartbeatTimer);
       this.heartbeatTimer = null;
+    }
+    if (this.voiceAutoTimer) {
+      clearTimeout(this.voiceAutoTimer);
+      this.voiceAutoTimer = null;
+    }
+    if (this.oneShotTimer) {
+      clearTimeout(this.oneShotTimer);
+      this.oneShotTimer = null;
     }
   }
 
