@@ -492,6 +492,12 @@
   let colophonLastFocus = null;
   function openColophon() {
     if (!colophonEl) return;
+    if (audio.voiceAutoTimer) {
+      clearTimeout(audio.voiceAutoTimer);
+      audio.voiceAutoTimer = null;
+    }
+    audio.stopCue(false);
+    audio.stopVoice();
     colophonLastFocus = document.activeElement;
     colophonEl.classList.add('is-open');
     colophonEl.setAttribute('aria-hidden', 'false');
